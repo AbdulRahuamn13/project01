@@ -1721,3 +1721,28 @@ fieldset legend {
     height: 340px;
   }
 }
+
+/* ---------- Header on small phones ----------
+   An admin can have three nav items plus the account menu. Let the nav wrap onto a
+   second line instead of pushing the page wider, and show only the avatar in the
+   account button below 480px (its aria-label still names the person). */
+.site-nav {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 479.98px) {
+  .site-nav .nav-link {
+    padding: 10px 8px;
+  }
+
+  .user-menu__name {
+    display: none;
+  }
+
+  .user-menu__panel {
+    max-width: calc(100vw - 32px);
+  }
+}
