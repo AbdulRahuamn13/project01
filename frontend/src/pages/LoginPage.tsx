@@ -10,7 +10,7 @@ export function LoginPage() {
   const [params] = useSearchParams()
   const returnTo = safeReturnTo(params.get('returnTo'))
   const navigate = useNavigate()
-  const { token, signIn, updateUser } = useAuth()
+  const { token, user, signIn, updateUser } = useAuth()
 
   const [step, setStep] = useState<Step>('phone')
   const [phone, setPhone] = useState('')
@@ -30,9 +30,11 @@ export function LoginPage() {
     if (step === 'name') nameRef.current?.focus()
   }, [step])
 
-  // Already signed in (and not in the middle of the optional name step)? Go back.
+  // Already signed in (and not in the middle of the optional name step)? Go back,
+  // or first answer "What brings you here?" if this is the first login.
   if (token && step !== 'name') {
-    return <Navigate to={returnTo} replace />
+    const target = user?.onboarded === false ? `/onboarding?returnTo=${encodeURIComponent(returnTo)}` : returnTo
+    return <Navigate to={target} replace />
   }
 
   async function requestCode(e?: FormEvent) {
@@ -76,7 +78,10 @@ export function LoginPage() {
     try {
       // Send the normalised number the server echoed back.
       const res = await api.verifyOtp(sentTo || normalizePhoneInput(phone), code)
-      if (!res.user.name) {
+      if (res.user.onboarded === false) {
+        // First login: the redirect above sends them to "What brings you here?" (which also offers the name).
+        signIn(res.token, res.user)
+      } else if (!res.user.name) {
         setStep('name')
         setInfo(null)
         signIn(res.token, res.user)
@@ -107,7 +112,7 @@ export function LoginPage() {
     setBusy(true)
     setError(null)
     try {
-      const user = await api.updateMe(trimmed)
+      const user = await api.updateMe({ name: trimmed })
       updateUser(user)
       navigate(returnTo, { replace: true })
     } catch (err) {

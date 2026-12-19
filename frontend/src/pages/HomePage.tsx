@@ -55,6 +55,9 @@ export function HomePage() {
             Search
           </button>
         </form>
+        <Link to="/providers?near=1" className="btn btn--ghost-light hero__near">
+          <span aria-hidden="true">📍 </span>Show providers near me
+        </Link>
       </section>
 
       {error && <ErrorMessage message={error} onRetry={() => setReload((n) => n + 1)} />}

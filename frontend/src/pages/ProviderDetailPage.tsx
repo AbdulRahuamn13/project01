@@ -1,14 +1,42 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api, ApiError, errorMessage, isAbortError, type ProviderDetail, type Review } from '../api'
+import {
+  api,
+  ApiError,
+  errorMessage,
+  isAbortError,
+  type ProviderDetail,
+  type Review,
+  type ReviewInput,
+  type ReviewSort,
+} from '../api'
 import { useAuth } from '../auth/context'
-import { StarInput } from '../components/StarInput'
+import { Avatar } from '../components/Avatar'
+import { TypeTag, VerifiedBadge } from '../components/Badges'
+import { ImageStrip } from '../components/Lightbox'
+import { ProviderLocationMap } from '../components/map'
+import { RatingBreakdown } from '../components/RatingBreakdown'
+import { ReviewForm } from '../components/ReviewForm'
+import { ReviewItem } from '../components/ReviewItem'
 import { StarRating } from '../components/StarRating'
 import { ErrorMessage, Loading } from '../components/Status'
 import { formatDate, loginPath } from '../lib'
 
 const REVIEWS_PAGE_SIZE = 10
-const COMMENT_MAX = 1000
+
+function reviewErrorMessage(err: unknown, setAlreadyReviewed: (v: boolean) => void): string {
+  if (err instanceof ApiError && err.status === 409) {
+    setAlreadyReviewed(true)
+    return 'You have already reviewed this provider.'
+  }
+  if (err instanceof ApiError && err.status === 400) {
+    const fields = err.fieldErrors
+    const first = fields.comment || fields.rating || fields.imageUrls || Object.values(fields)[0]
+    return first ?? "You can't review your own listing."
+  }
+  if (err instanceof ApiError && err.status === 401) return 'Your session has ended. Please sign in again.'
+  return errorMessage(err, 'Could not save your review.')
+}
 
 export function ProviderDetailPage() {
   const { id = '' } = useParams()
@@ -45,7 +73,8 @@ export function ProviderDetailPage() {
     setLoadError(null)
     loadProvider(controller.signal)
     return () => controller.abort()
-  }, [loadProvider, reload])
+    // token: isMine depends on who is signed in.
+  }, [loadProvider, reload, token])
 
   // ---------- Phone ----------
   const [phone, setPhone] = useState<string | null>(null)
@@ -84,13 +113,17 @@ export function ProviderDetailPage() {
   const [reviewsPage, setReviewsPage] = useState(1)
   const [reviewsLoading, setReviewsLoading] = useState(true)
   const [reviewsError, setReviewsError] = useState<string | null>(null)
+  const [reviewSort, setReviewSort] = useState<ReviewSort>('newest')
+  const [withImages, setWithImages] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [reportNotes, setReportNotes] = useState<Record<string, string>>({})
 
   useEffect(() => {
     const controller = new AbortController()
     setReviewsLoading(true)
     setReviewsError(null)
     api
-      .getReviews(id, 1, REVIEWS_PAGE_SIZE, controller.signal)
+      .getReviews(id, { sort: reviewSort, withImages, page: 1, pageSize: REVIEWS_PAGE_SIZE }, controller.signal)
       .then((res) => {
         setReviews(res.items)
         setReviewsTotal(res.total)
@@ -104,14 +137,14 @@ export function ProviderDetailPage() {
       })
     return () => controller.abort()
     // token: isMine depends on who is signed in.
-  }, [id, token, reload])
+  }, [id, token, reload, reviewSort, withImages])
 
   async function loadMoreReviews() {
     const next = reviewsPage + 1
     setReviewsLoading(true)
     setReviewsError(null)
     try {
-      const res = await api.getReviews(id, next, REVIEWS_PAGE_SIZE)
+      const res = await api.getReviews(id, { sort: reviewSort, withImages, page: next, pageSize: REVIEWS_PAGE_SIZE })
       setReviews((prev) => {
         const seen = new Set(prev.map((r) => r.id))
         return [...prev, ...res.items.filter((r) => !seen.has(r.id))]
@@ -139,55 +172,60 @@ export function ProviderDetailPage() {
     }
   }
 
+  async function reportReview(review: Review) {
+    if (!token) {
+      navigate(loginPath(`/providers/${id}`))
+      return
+    }
+    const reason = window.prompt('Why are you reporting this review? (3 to 500 characters)')
+    if (reason === null) return
+    const trimmed = reason.trim()
+    const note = (text: string) => setReportNotes((n) => ({ ...n, [review.id]: text }))
+    if (trimmed.length < 3 || trimmed.length > 500) {
+      note('Please give a reason of 3 to 500 characters.')
+      return
+    }
+    try {
+      await api.reportReview(review.id, trimmed)
+      note("Thanks for reporting. Our team will take a look.")
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) note('You have already reported this review.')
+      else note(errorMessage(e, 'Could not send the report.'))
+    }
+  }
+
+  async function saveEdit(review: Review, input: ReviewInput): Promise<string | null> {
+    try {
+      const updated = await api.updateReview(review.id, { ...input, imageUrls: input.imageUrls ?? [] })
+      setReviews((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
+      setEditingId(null)
+      setReviewNotice('Your review was updated.')
+      loadProvider()
+      return null
+    } catch (err) {
+      return reviewErrorMessage(err, setAlreadyReviewed)
+    }
+  }
+
   // ---------- Review form ----------
-  const [rating, setRating] = useState(0)
-  const [comment, setComment] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [formError, setFormError] = useState<string | null>(null)
   const [reviewNotice, setReviewNotice] = useState<string | null>(null)
   const [alreadyReviewed, setAlreadyReviewed] = useState(false)
   const reviewSectionRef = useRef<HTMLElement>(null)
 
-  const isOwnListing = Boolean(user?.providerId && user.providerId === id)
-  const hasMyReview = alreadyReviewed || reviews.some((r) => r.isMine)
+  const isOwnListing = Boolean(provider?.isMine || (user?.providerId && user.providerId === id))
+  const hasMyReview = reviews.some((r) => r.isMine)
 
-  async function submitReview(e: FormEvent) {
-    e.preventDefault()
-    if (!token) {
-      navigate(loginPath(`/providers/${id}?action=review`))
-      return
-    }
-    if (rating < 1 || rating > 5) {
-      setFormError('Please choose a rating from 1 to 5 stars.')
-      return
-    }
-    setSubmitting(true)
-    setFormError(null)
+  async function submitReview(input: ReviewInput): Promise<string | null> {
     setReviewNotice(null)
     try {
-      const trimmed = comment.trim()
-      const created = await api.createReview(id, { rating, comment: trimmed || undefined })
+      const created = await api.createReview(id, input)
       setReviews((prev) => [created, ...prev.filter((r) => r.id !== created.id)])
       setReviewsTotal((t) => t + 1)
-      setRating(0)
-      setComment('')
       setReviewNotice('Thanks! Your review has been posted.')
       loadProvider()
+      return null
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setAlreadyReviewed(true)
-        setFormError('You have already reviewed this provider.')
-      } else if (err instanceof ApiError && err.status === 400) {
-        const fields = err.fieldErrors
-        const first = fields.comment || fields.rating || Object.values(fields)[0]
-        setFormError(first ?? "You can't review your own listing.")
-      } else if (err instanceof ApiError && err.status === 401) {
-        setFormError('Your session has ended. Please sign in again.')
-      } else {
-        setFormError(errorMessage(err, 'Could not post your review.'))
-      }
-    } finally {
-      setSubmitting(false)
+      return reviewErrorMessage(err, setAlreadyReviewed)
     }
   }
 
@@ -234,6 +272,10 @@ export function ProviderDetailPage() {
   }
 
   const hasMoreReviews = reviews.length < reviewsTotal
+  const images = provider.images ?? []
+  const galleryTitle = provider.categoryKind === 'craft' ? 'Works' : provider.type === 'shop' ? 'Shop photos' : 'Photos'
+  const breakdown = provider.ratingBreakdown
+  const approx = provider.location?.approximate ?? provider.type === 'skill'
 
   return (
     <div className="page provider-detail">
@@ -241,8 +283,23 @@ export function ProviderDetailPage() {
         <Link to={`/providers?categoryId=${provider.categoryId}`}>← {provider.categoryName}</Link>
       </nav>
 
+      {provider.isMine && (
+        <p className="alert alert--info">
+          This is your listing. <Link to="/merchant">Open the merchant panel</Link> to edit it, add photos or reply to reviews.
+        </p>
+      )}
+
       <article className="card provider-hero">
-        <h1>{provider.name}</h1>
+        <div className="provider-hero__top">
+          <Avatar name={provider.name} imageUrl={provider.profileImageUrl} size="lg" />
+          <div>
+            <h1>{provider.name}</h1>
+            <p className="provider-card__badges">
+              {provider.type && <TypeTag type={provider.type} />}
+              {provider.isVerified && <VerifiedBadge />}
+            </p>
+          </div>
+        </div>
         <p className="provider-card__meta">
           <span className="chip">{provider.categoryName}</span>
           <span>
@@ -263,12 +320,7 @@ export function ProviderDetailPage() {
                 <span className="visually-hidden">Phone: </span>
                 {provider.maskedPhone}
               </p>
-              <button
-                type="button"
-                className="btn btn--call btn--block"
-                onClick={revealPhone}
-                disabled={phoneLoading}
-              >
+              <button type="button" className="btn btn--call btn--block" onClick={revealPhone} disabled={phoneLoading}>
                 {phoneLoading ? 'Getting number…' : 'Show number / Call'}
               </button>
               {!token && <p className="hint">You'll be asked to sign in with your phone number first.</p>}
@@ -290,17 +342,49 @@ export function ProviderDetailPage() {
         <p className="muted small">Listed since {formatDate(provider.createdAt)}</p>
       </article>
 
+      {images.length > 0 && (
+        <section className="card" aria-labelledby="gallery-heading">
+          <h2 id="gallery-heading">{galleryTitle}</h2>
+          <ImageStrip images={images} label={galleryTitle} />
+        </section>
+      )}
+
+      {provider.location && (
+        <section className="card" aria-labelledby="location-heading">
+          <h2 id="location-heading">Location</h2>
+          {provider.type === 'shop' && provider.address && <p className="address">{provider.address}</p>}
+          <div role="region" aria-label={approx ? 'Map showing the approximate area' : 'Map showing the shop'}>
+            <ProviderLocationMap location={provider.location} name={provider.name} />
+          </div>
+          {approx ? (
+            <p className="hint">This provider shares a skill, so only an approximate area (about 1 km) is shown. Call to arrange a visit.</p>
+          ) : (
+            <a
+              className="btn btn--ghost btn--small"
+              href={`https://www.openstreetmap.org/?mlat=${provider.location.lat}&mlon=${provider.location.lng}#map=17/${provider.location.lat}/${provider.location.lng}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open in OpenStreetMap
+            </a>
+          )}
+        </section>
+      )}
+
       <section className="card rating-summary" aria-labelledby="rating-heading">
         <h2 id="rating-heading">Ratings</h2>
         {provider.reviewCount > 0 ? (
-          <div className="rating-summary__body">
-            <span className="rating-summary__big">{provider.averageRating.toFixed(1)}</span>
-            <div>
-              <StarRating value={provider.averageRating} size="lg" />
-              <p className="muted">
-                Based on {provider.reviewCount} {provider.reviewCount === 1 ? 'review' : 'reviews'}
-              </p>
+          <div className="rating-summary__grid">
+            <div className="rating-summary__body">
+              <span className="rating-summary__big">{provider.averageRating.toFixed(1)}</span>
+              <div>
+                <StarRating value={provider.averageRating} size="lg" />
+                <p className="muted">
+                  Based on {provider.reviewCount} {provider.reviewCount === 1 ? 'review' : 'reviews'}
+                </p>
+              </div>
             </div>
+            {breakdown && <RatingBreakdown breakdown={breakdown} />}
           </div>
         ) : (
           <p className="muted">No reviews yet. Be the first to share your experience.</p>
@@ -324,38 +408,13 @@ export function ProviderDetailPage() {
         ) : isOwnListing ? (
           <p className="muted">This is your listing, so you can't review it.</p>
         ) : hasMyReview ? (
-          <p className="muted">You have already reviewed this provider. Thank you!</p>
-        ) : (
-          <form onSubmit={submitReview} noValidate>
-            <StarInput value={rating} onChange={setRating} />
-            <div className="field">
-              <label htmlFor="review-comment">Comment (optional)</label>
-              <textarea
-                id="review-comment"
-                rows={4}
-                maxLength={COMMENT_MAX}
-                value={comment}
-                onChange={(e) => setComment(e.target.value)}
-                placeholder="How was the work, price and timing?"
-              />
-              <span className="hint">
-                {comment.length}/{COMMENT_MAX}
-              </span>
-            </div>
-            {formError && (
-              <p className="field-error" role="alert">
-                {formError}
-              </p>
-            )}
-            <button type="submit" className="btn" disabled={submitting}>
-              {submitting ? 'Posting…' : 'Post review'}
-            </button>
-          </form>
-        )}
-        {token && formError && (isOwnListing || hasMyReview) && (
+          <p className="muted">You have already reviewed this provider. Thank you! You can edit your review below.</p>
+        ) : alreadyReviewed ? (
           <p className="field-error" role="alert">
-            {formError}
+            You have already reviewed this provider.
           </p>
+        ) : (
+          <ReviewForm submitLabel="Post review" busyLabel="Posting…" onSubmit={submitReview} />
         )}
       </section>
 
@@ -363,35 +422,71 @@ export function ProviderDetailPage() {
         <h2 id="reviews-heading">
           Reviews {reviewsTotal > 0 && <span className="muted">({reviewsTotal})</span>}
         </h2>
-        {reviews.length === 0 && !reviewsLoading && !reviewsError && <p className="muted">No reviews yet.</p>}
+        <div className="reviews__controls">
+          <div className="field field--inline">
+            <label htmlFor="review-sort">Sort reviews</label>
+            <select id="review-sort" value={reviewSort} onChange={(e) => setReviewSort(e.target.value as ReviewSort)}>
+              <option value="newest">Newest</option>
+              <option value="highest">Highest rating</option>
+              <option value="lowest">Lowest rating</option>
+            </select>
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={withImages} onChange={(e) => setWithImages(e.target.checked)} />
+            With photos only
+          </label>
+        </div>
+        {reviews.length === 0 && !reviewsLoading && !reviewsError && (
+          <p className="muted">{withImages ? 'No reviews with photos yet.' : 'No reviews yet.'}</p>
+        )}
         <ul className="review-list">
-          {reviews.map((r) => (
-            <li key={r.id} className="card review">
-              <div className="review__head">
-                <StarRating value={r.rating} />
-                <span className="review__author">
-                  {r.authorName}
-                  {r.isMine && <span className="chip chip--mine">You</span>}
-                </span>
-              </div>
-              {r.comment && <p className="review__comment">{r.comment}</p>}
-              <div className="review__foot">
-                <time dateTime={r.createdAt} className="muted small">
-                  {formatDate(r.createdAt)}
-                </time>
-                {r.isMine && (
-                  <button
-                    type="button"
-                    className="btn btn--small btn--danger"
-                    aria-label="Delete your review"
-                    onClick={() => deleteReview(r)}
-                  >
-                    Delete
-                  </button>
+          {reviews.map((r) =>
+            editingId === r.id ? (
+              <li key={r.id} className="card review">
+                <h3>Edit your review</h3>
+                <ReviewForm
+                  idPrefix={`edit-${r.id}`}
+                  initial={{ rating: r.rating, comment: r.comment ?? '', imageUrls: r.imageUrls ?? [] }}
+                  submitLabel="Save changes"
+                  onSubmit={(input) => saveEdit(r, input)}
+                  onCancel={() => setEditingId(null)}
+                />
+              </li>
+            ) : (
+              <ReviewItem
+                key={r.id}
+                review={r}
+                actions={
+                  r.isMine ? (
+                    <>
+                      <button type="button" className="btn btn--small btn--ghost" aria-label="Edit your review" onClick={() => setEditingId(r.id)}>
+                        Edit
+                      </button>
+                      <button type="button" className="btn btn--small btn--danger" aria-label="Delete your review" onClick={() => deleteReview(r)}>
+                        Delete
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn--link btn--small"
+                      aria-label={`Report review by ${r.authorName}`}
+                      onClick={() => reportReview(r)}
+                      disabled={Boolean(reportNotes[r.id]?.startsWith('Thanks'))}
+                    >
+                      Report
+                    </button>
+                  )
+                }
+              >
+                {reportNotes[r.id] && (
+                  <p className="hint" role="status">
+                    {reportNotes[r.id]}
+                  </p>
                 )}
-              </div>
-            </li>
-          ))}
+              </ReviewItem>
+            ),
+          )}
         </ul>
         {reviewsError && <ErrorMessage message={reviewsError} />}
         {reviewsLoading && <Loading label="Loading reviews…" />}

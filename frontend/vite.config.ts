@@ -12,6 +12,11 @@ export default defineConfig({
         target: 'http://localhost:5080',
         changeOrigin: true,
       },
+      // Uploaded images are served by the backend too.
+      '/uploads': {
+        target: 'http://localhost:5080',
+        changeOrigin: true,
+      },
     },
   },
   test: {

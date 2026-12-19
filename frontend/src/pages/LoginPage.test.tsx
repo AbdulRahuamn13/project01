@@ -117,4 +117,23 @@ describe('LoginPage', () => {
     await user.click(screen.getByRole('button', { name: 'Verify and sign in' }))
     await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/'))
   })
+
+  it('sends first-time users (onboarded: false) to the onboarding question, keeping returnTo', async () => {
+    const user = userEvent.setup()
+    mockFetch({
+      'POST /api/auth/otp/request': () => ({ body: { phone: '+919876543210', expiresInSeconds: 300 } }),
+      'POST /api/auth/otp/verify': () => ({ body: { token: 'jwt-4', user: { ...testUser, name: null, onboarded: false } } }),
+    })
+    renderLogin('/providers/abc?action=call')
+    await user.type(screen.getByLabelText('Mobile number'), '9876543210')
+    await user.click(screen.getByRole('button', { name: 'Send code' }))
+    await user.type(await screen.findByLabelText('6-digit code'), '222222')
+    await user.click(screen.getByRole('button', { name: 'Verify and sign in' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('location')).toHaveTextContent(
+        `/onboarding?returnTo=${encodeURIComponent('/providers/abc?action=call')}`,
+      ),
+    )
+    expect(localStorage.getItem(TOKEN_KEY)).toBe('jwt-4')
+  })
 })

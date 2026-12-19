@@ -9,8 +9,7 @@ public class ReviewTests(ApiFactory factory)
     private async Task<(HttpClient Owner, Guid ProviderId)> CreateProviderAsync(string name)
     {
         var (owner, _) = await factory.SignInAsync(TestPhones.Next());
-        var res = await owner.PostAsJsonAsync("/api/providers",
-            new { name, categoryId = 3, phone = TestPhones.Next(), area = "Adoor", description = "" });
+        var res = await owner.PostAsJsonAsync("/api/providers", Listings.New(name, 3, area: "Adoor"));
         res.EnsureSuccessStatusCode();
         return (owner, (await res.Content.ReadFromJsonAsync<ProviderResponse>())!.Id);
     }

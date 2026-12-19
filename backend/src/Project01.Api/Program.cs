@@ -2,8 +2,10 @@ using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.IdentityModel.Tokens;
 using Project01.Api.Auth;
+using Project01.Api.Common;
 using Project01.Api.Data;
 using Project01.Api.Endpoints;
 
@@ -14,10 +16,20 @@ builder.Services.AddProblemDetails();
 builder.Services.AddSingleton(TimeProvider.System);
 
 builder.Services.AddDbContext<AppDbContext>(o =>
-    o.UseNpgsql(config.GetConnectionString("Default")));
+    o.UseNpgsql(config.GetConnectionString("Default"), npg => npg.UseNetTopologySuite(geographyAsDefault: true)));
 
 builder.Services.Configure<JwtOptions>(config.GetSection("Jwt"));
 builder.Services.Configure<OtpOptions>(config.GetSection("Otp"));
+builder.Services.Configure<AdminOptions>(config.GetSection("Admin"));
+builder.Services.Configure<StorageOptions>(config.GetSection("Storage"));
+
+var storage = config.GetSection("Storage").Get<StorageOptions>() ?? new StorageOptions();
+var uploadsRoot = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, storage.UploadsPath));
+Directory.CreateDirectory(uploadsRoot);
+builder.Services.AddSingleton<IFileStorage>(sp => new LocalFileStorage(uploadsRoot, sp.GetRequiredService<TimeProvider>()));
+builder.Services.AddScoped<AdminOnlyFilter>();
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(o =>
+    o.MultipartBodyLengthLimit = storage.MaxImageBytes + 64 * 1024);
 
 var jwt = config.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
 if (Encoding.UTF8.GetByteCount(jwt.SigningKey) < 32)
@@ -70,6 +82,16 @@ if (config.GetValue("Database:MigrateOnStartup", true))
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.UseCors();
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new PhysicalFileProvider(uploadsRoot),
+    RequestPath = "/uploads",
+    OnPrepareResponse = ctx =>
+    {
+        ctx.Context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        ctx.Context.Response.Headers.CacheControl = "public, max-age=604800";
+    },
+});
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -78,6 +100,8 @@ app.MapAuthEndpoints();
 app.MapCategoryEndpoints();
 app.MapProviderEndpoints();
 app.MapReviewEndpoints();
+app.MapUploadEndpoints();
+app.MapAdminEndpoints();
 
 app.Run();
 

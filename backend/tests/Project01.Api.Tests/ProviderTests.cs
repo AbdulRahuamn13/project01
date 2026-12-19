@@ -6,8 +6,7 @@ namespace Project01.Api.Tests;
 [Collection("api")]
 public class ProviderTests(ApiFactory factory)
 {
-    private static object NewListing(string name, int categoryId = 1, string? area = "Nooranad") =>
-        new { name, categoryId, phone = TestPhones.Next(), area, description = "Test listing" };
+    private static object NewListing(string name, int categoryId = 1) => Listings.New(name, categoryId);
 
     [Fact]
     public async Task Categories_are_listed_without_sign_in()
@@ -47,10 +46,10 @@ public class ProviderTests(ApiFactory factory)
     {
         var (client, _) = await factory.SignInAsync(TestPhones.Next());
         var res = await client.PostAsJsonAsync("/api/providers",
-            new { name = "A", categoryId = 999, phone = "12", area = "" });
+            new { name = "A", categoryId = 999, phone = "12", area = "", type = "boat" });
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         var body = await res.Content.ReadAsStringAsync();
-        foreach (var field in new[] { "name", "categoryId", "phone", "area" })
+        foreach (var field in new[] { "name", "categoryId", "phone", "area", "type", "location" })
             Assert.Contains($"\"{field}\"", body);
     }
 

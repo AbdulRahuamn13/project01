@@ -13,7 +13,7 @@ public static class CategoryEndpoints
                 .OrderBy(c => c.Name)
                 .Select(c => new { c.Id, c.Slug, c.Name, c.Kind, Count = c.Providers.Count })
                 .ToListAsync(ct);
-            return Results.Ok(rows.Select(c => new CategoryDto(c.Id, c.Slug, c.Name, Mapping.KindName(c.Kind), c.Count)));
+            return Results.Ok(rows.Select(c => new CategoryDto(c.Id, c.Slug, c.Name, Mapping.Lower(c.Kind), c.Count)));
         }).WithTags("Categories");
     }
 }

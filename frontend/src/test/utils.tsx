@@ -21,7 +21,8 @@ export function mockFetch(routes: Record<string, Handler>) {
     if (!handler) {
       return new Response(JSON.stringify({ title: 'Not mocked', status: 404 }), { status: 404 })
     }
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    const raw = init?.body
+    const body = raw instanceof FormData ? raw : raw ? JSON.parse(String(raw)) : undefined
     const res = handler({ method, body, url })
     const status = res.status ?? 200
     return new Response(status === 204 ? null : JSON.stringify(res.body ?? {}), {
@@ -63,5 +64,26 @@ export const testUser: User = {
   id: '11111111-1111-1111-1111-111111111111',
   phone: '+919876543210',
   name: 'Ravi',
+  profileImageUrl: null,
+  role: 'user',
+  onboarded: true,
   providerId: null,
+}
+
+/** Calls of a mockFetch() spy whose path (without query) and method match. */
+export function callsTo(fetchMock: ReturnType<typeof mockFetch>, method: string, path: string) {
+  return fetchMock.mock.calls.filter(([input, init]) => {
+    const url = typeof input === 'string' ? input : input.toString()
+    return (init?.method ?? 'GET').toUpperCase() === method && url.split('?')[0] === path
+  })
+}
+
+/** Makes navigator.geolocation answer with a fixed position (or an error code). */
+export function mockGeolocation(result: { lat: number; lng: number } | { code: number }) {
+  const getCurrentPosition = vi.fn((success: PositionCallback, failure?: PositionErrorCallback | null) => {
+    if ('code' in result) failure?.({ code: result.code, message: 'denied' } as GeolocationPositionError)
+    else success({ coords: { latitude: result.lat, longitude: result.lng } } as GeolocationPosition)
+  })
+  Object.defineProperty(navigator, 'geolocation', { value: { getCurrentPosition }, configurable: true })
+  return getCurrentPosition
 }

@@ -21,3 +21,6 @@ appsettings.Production.json
 Thumbs.db
 .idea/
 .vscode/
+
+# Uploaded images (local storage)
+backend/src/Project01.Api/uploads/
